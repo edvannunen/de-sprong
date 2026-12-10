@@ -1,5 +1,6 @@
 <!--
   Riff player — shows one riff of a source as sheet music and plays it, in any key.
+  Tapping a bar of the sheet music starts from that bar.
   The number buttons at the top switch between riffs; ?n=12 in the URL selects riff 12.
 -->
 <script lang="ts">
@@ -19,6 +20,7 @@
 		transposeAbc,
 		type RiffNote
 	} from '$lib/riffs';
+	import { findBars, type BarPosition } from '$lib/barPositions';
 	import { RiffPlayer } from '$lib/riffPlayer';
 	import UserMenu from '$lib/components/UserMenu.svelte';
 	import type { TuneObject } from 'abcjs';
@@ -68,6 +70,7 @@
 	let score = $derived(readScore(riff.abc));
 	let parts = $derived(partNames(score)); // sections that can be practised separately
 	let part = $state<string | null>(null); // the chosen one; null = the whole tune
+	let startBar = $state<number | null>(null); // where to start; null = at the beginning
 	// Lead sheet: the left hand is made up from the chord names.
 	let isLeadSheet = $derived(!score.notes.some((n) => n.hand === 'left'));
 
@@ -78,6 +81,7 @@
 	// abcjs needs the browser, so it's only loaded once the page is running there.
 	let abcjs = $state.raw<typeof import('abcjs') | null>(null);
 	let drawnTune: TuneObject | null = null;
+	let drawnBars = $state.raw<BarPosition[]>([]); // where each bar is, to make it tappable
 	let drawnChars: number[] = []; // where each note is in the drawn (transposed) ABC text
 
 	onMount(() => {
@@ -97,6 +101,7 @@
 			tempo = riff.tempo;
 			swing = riff.swing;
 			part = null;
+			startBar = null;
 			errorMessage = '';
 		});
 	});
@@ -116,11 +121,13 @@
 				preferredMeasuresPerLine: narrow ? 2 : 3
 			},
 			add_classes: true, // needed for the styling at the bottom of this file
+			selectTypes: false, // no selecting of notes: tapping is for choosing a bar
 			paddingtop: 10,
 			paddingbottom: 15,
 			paddingleft: 5,
 			paddingright: 5
 		})[0];
+		drawnBars = findBars(scoreEl, drawnTune, score.pickup > 0);
 	});
 
 	// Marks the notes being heard, and scrolls along if they're out of view.
@@ -142,20 +149,22 @@
 		}
 	}
 
-	async function play(throughAllKeys: boolean) {
+	// `firstKey`: the key to begin with when playing all 12 keys.
+	async function play(throughAllKeys: boolean, firstKey = key) {
 		if (!abcjs || !player) return;
 		errorMessage = '';
 		status = 'loading';
 		allKeys = throughAllKeys;
-		soundingKey = null;
+		soundingKey = throughAllKeys ? firstKey : null;
 
 		// The keys still to play. A single key repeats for as long as "Loop" is ticked.
-		const queue = throughAllKeys ? circleOfFourths(key) : [key];
+		const allTwelve = circleOfFourths(key);
+		const queue = throughAllKeys ? allTwelve.slice(allTwelve.indexOf(firstKey)) : [key];
 		const homeKey = riff.key;
 
 		try {
 			await player.play({
-				music: buildPerformance(score, part),
+				music: buildPerformance(score, part, startBar),
 				countIn,
 				getSettings: () => ({ tempo, swing, right, left, hihat }),
 				nextPass: () => {
@@ -204,7 +213,25 @@
 		if (wasPlaying) play(wasAllKeys);
 	}
 	const chooseKey = (k: number) => restartWith(() => (key = k));
-	const choosePart = (p: string | null) => restartWith(() => (part = p));
+	const choosePart = (p: string | null) =>
+		restartWith(() => {
+			part = p;
+			startBar = null;
+		});
+
+	// Tapping a bar: start there from now on. While playing, it jumps there straight away
+	// (tapping the same bar again replays it); otherwise tapping it again undoes the choice.
+	function chooseBar(bar: number | null) {
+		const wasPlaying = status === 'loading' || status === 'playing';
+		const wasAllKeys = allKeys;
+		const wasKey = shownKey; // when playing all 12 keys: carry on in the current one
+		stop();
+		startBar = bar === startBar && !wasPlaying ? null : bar;
+		// A bar outside the chosen part: switch back to the whole tune.
+		const section = score.form.find((s) => s.name === part);
+		if (bar !== null && section && !section.bars.some((b) => b.bar === bar)) part = null;
+		if (wasPlaying) play(wasAllKeys, wasAllKeys ? wasKey : key);
+	}
 </script>
 
 <svelte:window bind:innerWidth={windowWidth} />
@@ -320,7 +347,7 @@
 		</label>
 	</div>
 	{#if parts.length > 0}
-		<div class="join mb-3" role="group" aria-label="Which part to play">
+		<div class="join flex-wrap mb-3" role="group" aria-label="Which part to play">
 			{#each [null, ...parts] as p (p)}
 				<button
 					type="button"
@@ -335,9 +362,32 @@
 		<p class="text-error mt-2" role="alert">{errorMessage}</p>
 	{/if}
 
-	<!-- Sheet music: filled in by abcjs -->
+	{#if startBar !== null}
+		<p class="flex flex-wrap items-center gap-x-3 mb-2">
+			<span class="font-semibold">Starting from bar {startBar}</span>
+			<button type="button" class="btn btn-sm btn-ghost" onclick={() => chooseBar(null)}
+				>✕ From the beginning</button
+			>
+		</p>
+	{:else}
+		<p class="text-sm text-base-content/60 mb-2">Tap a bar to start from there.</p>
+	{/if}
+
+	<!-- Sheet music: filled in by abcjs, with an invisible button on top of each bar -->
 	<div class="score bg-white text-black rounded-lg border border-base-300 shadow-sm p-1 min-h-40">
-		<div bind:this={scoreEl}></div>
+		<div class="relative">
+			<div bind:this={scoreEl}></div>
+			{#each drawnBars as b, i (i)}
+				<button
+					type="button"
+					class="bar absolute cursor-pointer rounded {b.bar === startBar ? 'chosen' : ''}"
+					style="left: {b.left}%; top: {b.top}%; width: {b.width}%; height: {b.height}%"
+					aria-label="Start from bar {b.bar}"
+					aria-pressed={b.bar === startBar}
+					onclick={() => chooseBar(b.bar)}
+				></button>
+			{/each}
+		</div>
 	</div>
 
 	<!-- Keys -->
@@ -447,6 +497,17 @@
 	.score :global(svg .abcjs-staff path) {
 		stroke: #555;
 		stroke-width: 0.5;
+	}
+	/* The bar to start from. Touch screens keep showing :hover after a tap, so it's only used
+	   where there is a real mouse. */
+	.bar.chosen {
+		background: rgb(217 119 6 / 0.18);
+		box-shadow: inset 3px 0 #d97706;
+	}
+	@media (hover: hover) {
+		.bar:not(.chosen):hover {
+			background: rgb(217 119 6 / 0.08);
+		}
 	}
 	/* The notes being heard. :global because abcjs creates these elements, not Svelte. */
 	.score :global(svg .playing),

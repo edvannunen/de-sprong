@@ -320,11 +320,19 @@ export type Performance = {
 };
 
 // Puts a score in playing order and adds accompaniment where only chord names are given.
-// `part` limits it to one section, for practising.
-export function buildPerformance(score: Score, part: string | null = null): Performance {
+// `part` limits it to one section, and `fromBar` (a printed bar number) skips everything
+// before that bar; both are for practising.
+export function buildPerformance(
+	score: Score,
+	part: string | null = null,
+	fromBar: number | null = null
+): Performance {
 	const { beatsPerBar } = score;
 	const only = part === null ? undefined : score.form.find((section) => section.name === part);
-	const sequence = (only ? [only] : score.form).flatMap((section) => section.bars);
+	const wholeSequence = (only ? [only] : score.form).flatMap((section) => section.bars);
+	// A bar that is played several times: start at the first time. Not found (-1): play it all.
+	const startAt = wholeSequence.findIndex(({ bar }) => bar === fromBar);
+	const sequence = wholeSequence.slice(Math.max(startAt, 0));
 
 	const notes: RiffNote[] = [];
 	const chords: Score['chords'] = [];

@@ -108,6 +108,17 @@ describe('playing order', () => {
 		expect(partNames(readScore(abc))).toEqual(['A', 'B']);
 		expect(melody('B')).toEqual([[0, 77]]);
 	});
+	it('can start from a bar', () => {
+		const score = readScore(abc);
+		const whole = buildPerformance(score);
+		const fromB = buildPerformance(score, null, 4);
+		// Bar 4 is section B, after which the rest of the tune follows.
+		expect(fromB.notes.find((n) => n.start === 0 && n.hand === 'right')?.midi).toBe(77);
+		expect(fromB.totalBeats).toBeLessThan(whole.totalBeats);
+		expect(fromB.pickup).toBe(0);
+		// Bar 1 includes the pickup, so that's simply the whole tune.
+		expect(buildPerformance(score, null, 1)).toEqual(whole);
+	});
 	it('only repeats the pickup if the ending leaves room for it', () => {
 		expect(buildPerformance(readScore(abc)).repeatPickup).toBe(true);
 		expect(buildPerformance(readScore(abc), 'A').repeatPickup).toBe(false);
