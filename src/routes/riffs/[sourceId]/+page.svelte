@@ -1,0 +1,414 @@
+<!--
+  Riff player — shows one riff of a source as sheet music and plays it, in any key.
+  The number buttons at the top switch between riffs; ?n=12 in the URL selects riff 12.
+-->
+<script lang="ts">
+	import { onMount, untrack } from 'svelte';
+	import { enhance } from '$app/forms';
+	import { page } from '$app/state';
+	import { base } from '$app/paths';
+	import { blockedByGuestGuard } from '$lib/formGuard';
+	import {
+		circleOfFourths,
+		keyLabels,
+		buildPerformance,
+		partNames,
+		readScore,
+		rootIndex,
+		semitonesTo,
+		transposeAbc,
+		type RiffNote
+	} from '$lib/riffs';
+	import { RiffPlayer } from '$lib/riffPlayer';
+	import UserMenu from '$lib/components/UserMenu.svelte';
+	import type { TuneObject } from 'abcjs';
+	import type { PageData } from './$types';
+
+	let { data }: { data: PageData } = $props();
+
+	// ── Which riff ──
+	let riff = $derived(
+		data.riffs.find((r) => r.number === Number(page.url.searchParams.get('n'))) ?? data.riffs[0]
+	);
+	let index = $derived(data.riffs.findIndex((r) => r.id === riff.id));
+	let previous = $derived(data.riffs[index - 1]);
+	let next = $derived(data.riffs[index + 1]);
+	// Riffs grouped under their section heading, in order of number.
+	let sections = $derived([...new Set(data.riffs.map((r) => r.section))]);
+	// A primitive, so the reset effect below only runs when a *different* riff is opened and
+	// not when the same one is refreshed (e.g. after ticking "checked").
+	let riffId = $derived(riff.id);
+
+	// ── Player settings ──
+	let key = $state(0); // selected key: position in the chromatic scale
+	let soundingKey = $state<number | null>(null); // key being heard now (null = stopped)
+	let tempo = $state(120);
+	let swing = $state(50);
+	let loop = $state(false);
+	let countIn = $state(false);
+	let right = $state(true);
+	let left = $state(true);
+	let hihat = $state(true);
+
+	let status = $state<'stopped' | 'loading' | 'playing'>('stopped');
+	let allKeys = $state(false); // true while running through all 12 keys
+	let errorMessage = $state('');
+
+	// The sheet music follows the key being heard, or the selected key when stopped.
+	let shownKey = $derived(soundingKey ?? key);
+	let labels = $derived(keyLabels(riff.key));
+
+	let score = $derived(readScore(riff.abc));
+	let parts = $derived(partNames(score)); // sections that can be practised separately
+	let part = $state<string | null>(null); // the chosen one; null = the whole tune
+	// Lead sheet: the left hand is made up from the chord names.
+	let isLeadSheet = $derived(!score.notes.some((n) => n.hand === 'left'));
+
+	let scoreEl: HTMLDivElement;
+	let windowWidth = $state(1024);
+	let narrow = $derived(windowWidth < 600); // phones
+	let player: RiffPlayer | null = null;
+	// abcjs needs the browser, so it's only loaded once the page is running there.
+	let abcjs = $state.raw<typeof import('abcjs') | null>(null);
+	let drawnTune: TuneObject | null = null;
+	let drawnChars: number[] = []; // where each note is in the drawn (transposed) ABC text
+
+	onMount(() => {
+		player = new RiffPlayer(`${base}/sounds/piano`);
+		import('abcjs').then((module) => {
+			abcjs = (module as { default?: typeof import('abcjs') }).default ?? module;
+		});
+		return () => player?.destroy();
+	});
+
+	// Opening another riff: stop, and go back to that riff's own key and speed.
+	$effect(() => {
+		void riffId;
+		untrack(() => {
+			stop();
+			key = rootIndex(riff.key);
+			tempo = riff.tempo;
+			swing = riff.swing;
+			part = null;
+			errorMessage = '';
+		});
+	});
+
+	// Draw the sheet music whenever the riff or the key changes.
+	$effect(() => {
+		if (!abcjs) return;
+		const abc = transposeAbc(riff.abc, riff.key, shownKey);
+		drawnChars = readScore(abc).chars;
+		drawnTune = abcjs.renderAbc(scoreEl, abc, {
+			responsive: 'resize',
+			staffwidth: narrow ? 340 : 680,
+			// Spread over several lines, so the notes stay large enough to read while playing.
+			wrap: {
+				minSpacing: 1.5,
+				maxSpacing: 2.7,
+				preferredMeasuresPerLine: narrow ? 2 : 3
+			},
+			add_classes: true, // needed for the styling at the bottom of this file
+			paddingtop: 10,
+			paddingbottom: 15,
+			paddingleft: 5,
+			paddingright: 5
+		})[0];
+	});
+
+	// Marks the notes being heard, and scrolls along if they're out of view.
+	function highlight(playing: RiffNote[]) {
+		scoreEl?.querySelectorAll('.playing').forEach((el) => el.classList.remove('playing'));
+		for (const { written } of playing) {
+			if (written < 0) continue; // accompaniment isn't on paper
+			// abselem holds the drawn SVG elements of a note; it isn't in abcjs' type definitions.
+			const el = drawnTune?.getElementFromChar(drawnChars[written]) as {
+				abselem?: { elemset?: SVGElement[] };
+			} | null;
+			el?.abselem?.elemset?.forEach((svg) => svg.classList.add('playing'));
+		}
+
+		const first = scoreEl?.querySelector('.playing')?.getBoundingClientRect();
+		// 120: room for the sticky play buttons at the top, and some space at the bottom.
+		if (first && (first.top < 120 || first.bottom > window.innerHeight - 120)) {
+			window.scrollBy({ top: first.top - 200, behavior: 'smooth' });
+		}
+	}
+
+	async function play(throughAllKeys: boolean) {
+		if (!abcjs || !player) return;
+		errorMessage = '';
+		status = 'loading';
+		allKeys = throughAllKeys;
+		soundingKey = null;
+
+		// The keys still to play. A single key repeats for as long as "Loop" is ticked.
+		const queue = throughAllKeys ? circleOfFourths(key) : [key];
+		const homeKey = riff.key;
+
+		try {
+			await player.play({
+				music: buildPerformance(score, part),
+				countIn,
+				getSettings: () => ({ tempo, swing, right, left, hihat }),
+				nextPass: () => {
+					let target = queue.shift();
+					if (target === undefined && !throughAllKeys && loop) target = key;
+					return target === undefined ? null : semitonesTo(homeKey, target);
+				},
+				onPass: (semitones) => {
+					status = 'playing';
+					soundingKey = (rootIndex(homeKey) + semitones + 12) % 12;
+				},
+				onNotes: highlight,
+				onEnd: stop
+			});
+		} catch (e) {
+			stop();
+			errorMessage = `Could not play: ${e instanceof Error ? e.message : 'unknown error'}`;
+		}
+	}
+
+	function stop() {
+		player?.stop();
+		status = 'stopped';
+		allKeys = false;
+		soundingKey = null;
+		highlight([]);
+	}
+
+	// Changes a setting that needs a fresh start, and carries on playing if it was.
+	function restartWith(change: () => void) {
+		const wasPlaying = status !== 'stopped';
+		const wasAllKeys = allKeys;
+		stop();
+		change();
+		if (wasPlaying) play(wasAllKeys);
+	}
+	const chooseKey = (k: number) => restartWith(() => (key = k));
+	const choosePart = (p: string | null) => restartWith(() => (part = p));
+</script>
+
+<svelte:window bind:innerWidth={windowWidth} />
+
+<div class="relative max-w-2xl mx-auto shadow-xl">
+	<img src="{base}/img/banner.png" alt="De Sprong" class="w-full" />
+	{#if data.user}
+		<div class="absolute top-3 right-6 sm:top-4 sm:right-8">
+			<UserMenu user={data.user} />
+		</div>
+	{/if}
+</div>
+
+<main class="max-w-2xl mx-auto py-6">
+	<a href="{base}/piece/{data.source.pieceId}" class="btn btn-ghost btn-sm gap-1 -ml-2 mb-3">
+		← {data.pieceName}
+	</a>
+	<h1 class="text-2xl font-bold mb-4">{data.source.name}</h1>
+
+	{#if data.riffs.length > 1}
+		<!-- Riff numbers, per section. A ✓ marks riffs that were checked against the original. -->
+		<nav class="flex flex-col gap-3 mb-6" aria-label="Riffs">
+			{#each sections as section (section)}
+				<div>
+					<p class="text-sm font-semibold text-base-content/60 mb-1">{section}</p>
+					<div class="flex flex-wrap gap-2">
+						{#each data.riffs.filter((r) => r.section === section) as r (r.id)}
+							<a
+								href="?n={r.number}"
+								data-sveltekit-noscroll
+								data-sveltekit-replacestate
+								class="btn min-w-12 {r.id === riff.id ? 'btn-primary' : 'bg-base-100'}"
+								aria-current={r.id === riff.id ? 'page' : undefined}
+							>
+								{r.number}{#if r.checked}<span aria-label="checked">✓</span>{/if}
+							</a>
+						{/each}
+					</div>
+				</div>
+			{/each}
+		</nav>
+	{/if}
+
+	<div class="flex items-center justify-between gap-2 mb-2">
+		<h2 class="text-xl font-bold">
+			{data.riffs.length > 1 ? `#${riff.number} in` : 'In'}
+			{labels[shownKey]}
+		</h2>
+		<div class="flex gap-1">
+			{#if previous}
+				<a
+					href="?n={previous.number}"
+					data-sveltekit-noscroll
+					data-sveltekit-replacestate
+					class="btn btn-sm btn-ghost">← #{previous.number}</a
+				>
+			{/if}
+			{#if next}
+				<a
+					href="?n={next.number}"
+					data-sveltekit-noscroll
+					data-sveltekit-replacestate
+					class="btn btn-sm btn-ghost">#{next.number} →</a
+				>
+			{/if}
+		</div>
+	</div>
+
+	<!-- Transport: stays in view while the sheet music scrolls along -->
+	<div class="sticky top-0 z-10 bg-base-200 flex flex-wrap items-center gap-3 py-2 mb-2">
+		{#if status === 'stopped'}
+			<button
+				type="button"
+				class="btn btn-primary btn-lg"
+				disabled={!abcjs}
+				onclick={() => play(false)}>▶&#xFE0E; Play</button
+			>
+			<button
+				type="button"
+				class="btn btn-outline btn-lg"
+				disabled={!abcjs}
+				onclick={() => play(true)}>All 12 keys</button
+			>
+		{:else}
+			<button type="button" class="btn btn-primary btn-lg" onclick={stop}>■ Stop</button>
+			{#if status === 'loading'}
+				<span class="loading loading-spinner" aria-label="Loading piano"></span>
+			{:else if allKeys}
+				<span class="font-semibold">Key {circleOfFourths(key).indexOf(shownKey) + 1} of 12</span>
+			{/if}
+		{/if}
+		<label class="flex items-center gap-2 py-2 {allKeys ? 'opacity-40' : ''}">
+			<input type="checkbox" class="checkbox" bind:checked={loop} disabled={allKeys} /> Loop
+		</label>
+	</div>
+	{#if parts.length > 0}
+		<div class="join mb-3" role="group" aria-label="Which part to play">
+			{#each [null, ...parts] as p (p)}
+				<button
+					type="button"
+					class="btn join-item {p === part ? 'btn-primary' : 'bg-base-100'}"
+					aria-pressed={p === part}
+					onclick={() => choosePart(p)}>{p ?? 'Whole tune'}</button
+				>
+			{/each}
+		</div>
+	{/if}
+	{#if errorMessage}
+		<p class="text-error mt-2" role="alert">{errorMessage}</p>
+	{/if}
+
+	<!-- Sheet music: filled in by abcjs -->
+	<div class="score bg-white text-black rounded-lg border border-base-300 shadow-sm p-1 min-h-40">
+		<div bind:this={scoreEl}></div>
+	</div>
+
+	<!-- Keys -->
+	<p class="text-sm font-semibold text-base-content/60 mt-6 mb-1">Key</p>
+	<div class="grid grid-cols-6 gap-2">
+		{#each labels as label, k (k)}
+			<button
+				type="button"
+				class="btn px-0 {k === shownKey ? 'btn-primary' : 'bg-base-100'}"
+				aria-pressed={k === shownKey}
+				onclick={() => chooseKey(k)}>{label}</button
+			>
+		{/each}
+	</div>
+
+	<!-- Speed and feel -->
+	<div class="grid sm:grid-cols-2 gap-4 mt-6">
+		<label class="flex items-center gap-3">
+			<span class="w-14">Tempo</span>
+			<input
+				type="range"
+				class="range range-primary flex-1 min-w-0"
+				min="40"
+				max="240"
+				bind:value={tempo}
+			/>
+			<span class="w-10 text-right font-semibold tabular-nums">{tempo}</span>
+		</label>
+		<label class="flex items-center gap-3">
+			<span class="w-14">Swing</span>
+			<input
+				type="range"
+				class="range range-primary flex-1 min-w-0"
+				min="50"
+				max="70"
+				bind:value={swing}
+			/>
+			<span class="w-16 text-right font-semibold tabular-nums"
+				>{swing === 50 ? 'straight' : `${swing}%`}</span
+			>
+		</label>
+	</div>
+	<div class="flex flex-wrap gap-x-6 gap-y-1 mt-4">
+		<label class="flex items-center gap-2 py-2"
+			><input type="checkbox" class="checkbox" bind:checked={right} />
+			{isLeadSheet ? 'Melody' : 'Right hand'}</label
+		>
+		<label class="flex items-center gap-2 py-2"
+			><input type="checkbox" class="checkbox" bind:checked={left} />
+			{isLeadSheet ? 'Chords' : 'Left hand'}</label
+		>
+		<label class="flex items-center gap-2 py-2"
+			><input type="checkbox" class="checkbox" bind:checked={hihat} /> Hi-hat on 2 &amp; 4</label
+		>
+		<label class="flex items-center gap-2 py-2"
+			><input type="checkbox" class="checkbox" bind:checked={countIn} /> Count-in</label
+		>
+	</div>
+
+	<!-- Comparing with the original -->
+	<div class="flex flex-wrap items-center justify-between gap-3 mt-6 pt-4 border-t border-base-300">
+		<form
+			method="POST"
+			action="?/setChecked"
+			use:enhance={() => {
+				return async ({ result, update }) => {
+					blockedByGuestGuard(result);
+					// reset: false — a native form reset would visibly flip the checkbox back.
+					await update({ reset: false });
+				};
+			}}
+		>
+			<input type="hidden" name="id" value={riff.id} />
+			<!-- Re-created after each server refresh, so a rejected (guest) tick snaps back. -->
+			{#key data.riffs}
+				<label class="flex items-center gap-2 py-2">
+					<input
+						type="checkbox"
+						name="checked"
+						class="checkbox"
+						checked={riff.checked}
+						onchange={(e) => e.currentTarget.form?.requestSubmit()}
+					/>
+					Checked against the original
+				</label>
+			{/key}
+		</form>
+		{#if data.source.attachmentPath}
+			<a
+				href="{base}/uploads/{data.source.attachmentPath}{riff.page ? `#page=${riff.page}` : ''}"
+				target="_blank"
+				rel="noopener noreferrer"
+				class="link link-primary">Open original{riff.page ? ` (page ${riff.page})` : ''}</a
+			>
+		{/if}
+	</div>
+</main>
+
+<style>
+	/* abcjs draws staff lines less than a pixel thick, so without this some disappear. */
+	.score :global(svg .abcjs-staff path) {
+		stroke: #555;
+		stroke-width: 0.5;
+	}
+	/* The notes being heard. :global because abcjs creates these elements, not Svelte. */
+	.score :global(svg .playing),
+	.score :global(svg .playing path) {
+		fill: #d97706;
+		stroke: #d97706;
+	}
+</style>

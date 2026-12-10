@@ -11,6 +11,7 @@
 	import { dndzone } from 'svelte-dnd-action';
 	import { blockedByGuestGuard } from '$lib/formGuard';
 	import UserMenu from '$lib/components/UserMenu.svelte';
+	import PlayableIcon from '$lib/components/PlayableIcon.svelte';
 	import KeySignature from '$lib/components/KeySignature.svelte';
 	import type { PageData } from './$types';
 
@@ -466,6 +467,7 @@
 							<!-- Music note icon: ♩ for top priority, ♫ for regular -->
 							<a href="{base}/piece/{p.id}" class="font-medium text-base-content hover:text-primary">
 								<span class="mr-1 text-amber-600">{p.topPriority ? '♩' : '♫'}</span>{p.name}
+								{#if p.hasRiffs}<span class="ml-1 text-amber-600"><PlayableIcon /></span>{/if}
 							</a>
 							{#if p.info}
 								<p class="text-xs text-base-content/50 truncate">{p.info}</p>

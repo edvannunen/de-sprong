@@ -1,9 +1,9 @@
 // Database schema for De Sprong.
-// Three tables: category → piece → source, with cascading deletes at each level.
+// Main tables: category → piece → source → riff, with cascading deletes at each level.
 // Drizzle reads this file to generate SQL migrations via `npm run db:migrate`.
 
 import { sql } from 'drizzle-orm';
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 // A category is a user-managed tab on the main page.
 // Categories can be added, renamed, recolored, reordered, and deleted (when empty).
@@ -88,3 +88,30 @@ export const source = sqliteTable('source', {
 		.notNull()
 		.default(sql`(current_timestamp)`)
 });
+
+// A riff is one short, playable lick that belongs to a source. One source (typically a
+// PDF of sheet music) can hold many riffs, e.g. "29 sweet jazz piano licks".
+// The music itself is stored as ABC notation — plain text that the browser can both draw
+// as sheet music and play — so no audio files are involved. See src/routes/riffs/.
+export const riff = sqliteTable(
+	'riff',
+	{
+		id: integer('id').primaryKey({ autoIncrement: true }),
+		// When a source is deleted, all its riffs are deleted automatically (cascade).
+		sourceId: integer('source_id')
+			.notNull()
+			.references(() => source.id, { onDelete: 'cascade' }),
+		number: integer('number').notNull(), // the number printed in the PDF, e.g. 12 for "#12"
+		section: text('section').notNull(), // heading it's grouped under, e.g. "Major ii-V-I"
+		key: text('key').notNull(), // home key as written — one of KEY_OPTIONS
+		page: integer('page'), // PDF page it was transcribed from
+		tempo: integer('tempo').notNull().default(120), // default playback speed in bpm
+		swing: integer('swing').notNull().default(50), // 50 = straight eighths, 67 = full triplet swing
+		abc: text('abc').notNull(),
+		// Transcriptions can contain mistakes, so each starts unchecked until the user
+		// has compared it with the original and ticked it off.
+		checked: integer('checked', { mode: 'boolean' }).notNull().default(false)
+	},
+	// A number is unique within its source, so re-importing a file updates instead of duplicates.
+	(table) => [uniqueIndex('riff_source_number_unique').on(table.sourceId, table.number)]
+);

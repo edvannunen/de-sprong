@@ -5,7 +5,7 @@
 //   - Piece CRUD: add, edit, delete
 
 import { db } from '$lib/server/db';
-import { category, piece } from '$lib/server/schema';
+import { category, piece, riff, source } from '$lib/server/schema';
 import { fail, redirect } from '@sveltejs/kit';
 import { base } from '$app/paths';
 import { asc, eq } from 'drizzle-orm';
@@ -18,6 +18,16 @@ export const load: PageServerLoad = async () => {
 	const categories = db.select().from(category).orderBy(asc(category.order)).all();
 	const pieces = db.select().from(piece).all();
 
+	// Pieces with at least one playable riff get a speaker icon in the list.
+	const playable = new Set(
+		db
+			.selectDistinct({ pieceId: source.pieceId })
+			.from(riff)
+			.innerJoin(source, eq(riff.sourceId, source.id))
+			.all()
+			.map((row) => row.pieceId)
+	);
+
 	return {
 		categories: categories.map((cat) => ({
 			...cat,
@@ -29,6 +39,7 @@ export const load: PageServerLoad = async () => {
 					if (a.topPriority !== b.topPriority) return a.topPriority ? -1 : 1;
 					return a.name.localeCompare(b.name);
 				})
+				.map((p) => ({ ...p, hasRiffs: playable.has(p.id) }))
 		}))
 	};
 };

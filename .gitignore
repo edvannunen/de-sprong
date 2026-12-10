@@ -30,3 +30,12 @@ vite.config.ts.timestamp-*
 # Uploaded files (user content, not part of the codebase).
 # Leading / anchors this to the project root so src/routes/uploads/ is NOT ignored.
 /uploads/
+
+# Throwaway scripts (Playwright repros, one-off debug/data scripts). Always reused
+# at this fixed path rather than named uniquely, so its permission-allow entry
+# doesn't go stale every time the file's contents change.
+/scratchpad/
+
+# Transcribed riffs (ABC). Third-party sheet music, and this repository is public, so
+# these stay local and are imported through the app instead of being committed.
+/riffs/

@@ -12,6 +12,7 @@
 	import { dndzone } from 'svelte-dnd-action';
 	import { blockedByGuestGuard } from '$lib/formGuard';
 	import UserMenu from '$lib/components/UserMenu.svelte';
+	import PlayableIcon from '$lib/components/PlayableIcon.svelte';
 	import KeySignature from '$lib/components/KeySignature.svelte';
 	import type { PageData } from './$types';
 
@@ -399,6 +400,33 @@
 						</div>
 					{/if}
 
+					<!-- Import riffs: submits as soon as a file is chosen. Separate form, so it
+					     doesn't depend on the source fields being saved. -->
+					<form
+						method="POST"
+						action="?/importRiffs"
+						enctype="multipart/form-data"
+						use:enhance={() => {
+							return async ({ result, update }) => {
+								blockedByGuestGuard(result);
+								await update();
+							};
+						}}
+						class="mb-2"
+					>
+						<input type="hidden" name="id" value={src.id} />
+						<label class="text-sm">
+							Import music (.json){#if src.riffCount > 0}<span class="text-base-content/60"> · {src.riffCount} imported</span>{/if}
+							<input
+								type="file"
+								name="riffs"
+								accept=".json,application/json"
+								class="file-input file-input-bordered file-input-sm w-full mt-1"
+								onchange={(e) => e.currentTarget.form?.requestSubmit()}
+							/>
+						</label>
+					</form>
+
 					<div class="flex justify-between items-center mt-1">
 						<button type="submit" form="edit-source-{src.id}" class="btn btn-sm btn-primary">Save source</button>
 
@@ -503,6 +531,15 @@
 								rel="noopener noreferrer"
 								class="link link-primary text-sm"
 							>{src.attachmentFilename}</a>
+						</div>
+					{/if}
+
+					<!-- Riffs transcribed from this source, opened in the player -->
+					{#if src.riffCount > 0}
+						<div class="mt-3">
+							<a href="{base}/riffs/{src.id}" class="btn btn-sm btn-primary">
+								<PlayableIcon title="" /> {src.riffCount === 1 ? 'Play' : `Play ${src.riffCount} riffs`}
+							</a>
 						</div>
 					{/if}
 				{/if}

@@ -6,11 +6,12 @@ import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { randomUUID } from 'crypto';
 import { db } from '$lib/server/db';
-import { piece, source } from '$lib/server/schema';
+import { piece, riff, source } from '$lib/server/schema';
 import { error, fail, redirect } from '@sveltejs/kit';
 import { base } from '$app/paths';
-import { asc, eq, max } from 'drizzle-orm';
+import { asc, count, eq, max } from 'drizzle-orm';
 import { requireDeleteAccess, requireSaveAccess } from '$lib/server/permissions';
+import { parseRiffImport, type ImportedRiff } from '$lib/riffs';
 import { fetchLinkTitle } from '$lib/server/linkTitle';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -81,7 +82,20 @@ export const load: PageServerLoad = async ({ params }) => {
 		.orderBy(asc(source.order))
 		.all();
 
-	return { piece: pieceData, sources };
+	// How many playable riffs each source has (sources without riffs don't appear here).
+	const riffCounts = new Map(
+		db
+			.select({ sourceId: riff.sourceId, value: count() })
+			.from(riff)
+			.groupBy(riff.sourceId)
+			.all()
+			.map((row) => [row.sourceId, row.value])
+	);
+
+	return {
+		piece: pieceData,
+		sources: sources.map((s) => ({ ...s, riffCount: riffCounts.get(s.id) ?? 0 }))
+	};
 };
 
 // ── Actions ──────────────────────────────────────────────────────────────────
@@ -253,6 +267,44 @@ export const actions: Actions = {
 			})
 			.where(eq(source.id, id))
 			.run();
+	},
+
+	// Import riffs for a source from a JSON file (see $lib/riffs.ts for the format).
+	// Safe to repeat: riffs are matched on their number, so a newer file updates them.
+	importRiffs: async ({ request, params, locals }) => {
+		const blocked = requireSaveAccess(locals);
+		if (blocked) return blocked;
+
+		const data = await request.formData();
+		const sourceId = Number(data.get('id'));
+		const file = data.get('riffs');
+		const target = db.select().from(source).where(eq(source.id, sourceId)).get();
+		if (!target || target.pieceId !== Number(params.id))
+			return fail(400, { error: 'Invalid source id' });
+		if (!(file instanceof File) || file.size === 0)
+			return fail(400, { error: 'Choose a file first' });
+
+		let riffs: ImportedRiff[];
+		try {
+			riffs = parseRiffImport(await file.text());
+		} catch (e) {
+			return fail(400, { error: e instanceof Error ? e.message : 'Could not read this file' });
+		}
+
+		// One transaction: either every riff is saved, or none.
+		db.transaction((tx) => {
+			const existing = tx.select().from(riff).where(eq(riff.sourceId, sourceId)).all();
+			for (const r of riffs) {
+				const old = existing.find((e) => e.number === r.number);
+				if (old) {
+					// If the music itself changed, it has to be checked by ear again.
+					const checked = old.checked && old.abc === r.abc;
+					tx.update(riff).set({ ...r, checked }).where(eq(riff.id, old.id)).run();
+				} else {
+					tx.insert(riff).values({ ...r, sourceId }).run();
+				}
+			}
+		});
 	},
 
 	// Toggle top_priority without entering full edit mode.
