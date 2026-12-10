@@ -92,6 +92,17 @@ export class RiffPlayer {
 		this.schedule(ctx, output, options, firstPass);
 	}
 
+	// Pauses by freezing the audio clock. Everything (notes, highlights, tempo) is timed by
+	// that clock, so resume() carries on exactly where it left off, even mid-note.
+	pause(): void {
+		void this.ctx?.suspend();
+	}
+
+	// Like play(), this must be called directly from a tap/click.
+	resume(): void {
+		void this.ctx?.resume();
+	}
+
 	stop(): void {
 		this.runId++;
 		clearInterval(this.timer);
@@ -99,9 +110,15 @@ export class RiffPlayer {
 		if (this.output && this.ctx) {
 			// Quick fade instead of a hard cut, which would click.
 			const old = this.output;
+			this.output = null;
+			if (this.ctx.state !== 'running') {
+				// Stopped while paused: nothing can be heard, and a fade would only start once the
+				// clock runs again, as a blip of the old notes in whatever is played next.
+				old.disconnect();
+				return;
+			}
 			old.gain.setTargetAtTime(0, this.ctx.currentTime, 0.03);
 			setTimeout(() => old.disconnect(), 300);
-			this.output = null;
 		}
 	}
 

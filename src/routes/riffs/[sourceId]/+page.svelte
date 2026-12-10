@@ -39,6 +39,13 @@
 	// not when the same one is refreshed (e.g. after ticking "checked").
 	let riffId = $derived(riff.id);
 
+	// The uploaded sheet music, opened at this riff's page if known (null = nothing uploaded).
+	let originalUrl = $derived(
+		data.source.attachmentPath
+			? `${base}/uploads/${data.source.attachmentPath}${riff.page ? `#page=${riff.page}` : ''}`
+			: null
+	);
+
 	// ── Player settings ──
 	let key = $state(0); // selected key: position in the chromatic scale
 	let soundingKey = $state<number | null>(null); // key being heard now (null = stopped)
@@ -50,7 +57,7 @@
 	let left = $state(true);
 	let hihat = $state(true);
 
-	let status = $state<'stopped' | 'loading' | 'playing'>('stopped');
+	let status = $state<'stopped' | 'loading' | 'playing' | 'paused'>('stopped');
 	let allKeys = $state(false); // true while running through all 12 keys
 	let errorMessage = $state('');
 
@@ -157,7 +164,8 @@
 					return target === undefined ? null : semitonesTo(homeKey, target);
 				},
 				onPass: (semitones) => {
-					status = 'playing';
+					// Not if it was paused in the meantime.
+					if (status === 'loading') status = 'playing';
 					soundingKey = (rootIndex(homeKey) + semitones + 12) % 12;
 				},
 				onNotes: highlight,
@@ -167,6 +175,16 @@
 			stop();
 			errorMessage = `Could not play: ${e instanceof Error ? e.message : 'unknown error'}`;
 		}
+	}
+
+	function pause() {
+		player?.pause();
+		status = 'paused';
+	}
+
+	function resume() {
+		player?.resume();
+		status = 'playing';
 	}
 
 	function stop() {
@@ -179,7 +197,7 @@
 
 	// Changes a setting that needs a fresh start, and carries on playing if it was.
 	function restartWith(change: () => void) {
-		const wasPlaying = status !== 'stopped';
+		const wasPlaying = status === 'loading' || status === 'playing';
 		const wasAllKeys = allKeys;
 		stop();
 		change();
@@ -205,6 +223,13 @@
 		← {data.pieceName}
 	</a>
 	<h1 class="text-2xl font-bold mb-4">{data.source.name}</h1>
+	{#if originalUrl}
+		<p class="-mt-3 mb-4">
+			<a href={originalUrl} target="_blank" rel="noopener noreferrer" class="link link-primary"
+				>Open original{riff.page ? ` (page ${riff.page})` : ''}</a
+			>
+		</p>
+	{/if}
 
 	{#if data.riffs.length > 1}
 		<!-- Riff numbers, per section. A ✓ marks riffs that were checked against the original. -->
@@ -271,7 +296,19 @@
 				onclick={() => play(true)}>All 12 keys</button
 			>
 		{:else}
-			<button type="button" class="btn btn-primary btn-lg" onclick={stop}>■ Stop</button>
+			{#if status === 'paused'}
+				<button type="button" class="btn btn-primary btn-lg" onclick={resume}
+					>▶&#xFE0E; Resume</button
+				>
+			{:else}
+				<button
+					type="button"
+					class="btn btn-primary btn-lg"
+					disabled={status === 'loading'}
+					onclick={pause}>❚❚ Pause</button
+				>
+			{/if}
+			<button type="button" class="btn btn-outline btn-lg" onclick={stop}>■ Stop</button>
 			{#if status === 'loading'}
 				<span class="loading loading-spinner" aria-label="Loading piano"></span>
 			{:else if allKeys}
@@ -402,14 +439,6 @@
 				</label>
 			{/key}
 		</form>
-		{#if data.source.attachmentPath}
-			<a
-				href="{base}/uploads/{data.source.attachmentPath}{riff.page ? `#page=${riff.page}` : ''}"
-				target="_blank"
-				rel="noopener noreferrer"
-				class="link link-primary">Open original{riff.page ? ` (page ${riff.page})` : ''}</a
-			>
-		{/if}
 	</div>
 </main>
 
