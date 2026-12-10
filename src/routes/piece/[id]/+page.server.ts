@@ -299,7 +299,11 @@ export const actions: Actions = {
 				if (old) {
 					// If the music itself changed, it has to be checked by ear again.
 					const checked = old.checked && old.abc === r.abc;
-					tx.update(riff).set({ ...r, checked }).where(eq(riff.id, old.id)).run();
+					// Tempo and swing stay as they are: those remember what was last used.
+					tx.update(riff)
+						.set({ ...r, checked, tempo: old.tempo, swing: old.swing })
+						.where(eq(riff.id, old.id))
+						.run();
 				} else {
 					tx.insert(riff).values({ ...r, sourceId }).run();
 				}

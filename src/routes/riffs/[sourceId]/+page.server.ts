@@ -26,6 +26,25 @@ export const load: PageServerLoad = ({ params }) => {
 };
 
 export const actions: Actions = {
+	// Remember the last used tempo and swing of a riff (sent when a slider is released).
+	saveSettings: async ({ request, params, locals }) => {
+		const blocked = requireSaveAccess(locals);
+		if (blocked) return blocked;
+
+		const data = await request.formData();
+		const id = Number(data.get('id'));
+		const tempo = Number(data.get('tempo'));
+		const swing = Number(data.get('swing'));
+		// Same limits as the sliders.
+		if (!id || !(tempo >= 40 && tempo <= 240) || !(swing >= 50 && swing <= 70))
+			return fail(400, { error: 'Invalid settings' });
+
+		db.update(riff)
+			.set({ tempo: Math.round(tempo), swing: Math.round(swing) })
+			.where(and(eq(riff.id, id), eq(riff.sourceId, Number(params.sourceId))))
+			.run();
+	},
+
 	setChecked: async ({ request, params, locals }) => {
 		const blocked = requireSaveAccess(locals);
 		if (blocked) return blocked;

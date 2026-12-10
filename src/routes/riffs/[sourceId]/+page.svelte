@@ -316,12 +316,25 @@
 		{/each}
 	</div>
 
-	<!-- Speed and feel -->
-	<div class="grid sm:grid-cols-2 gap-4 mt-6">
+	<!-- Speed and feel: saved when a slider is released. A guest can still change them, but
+	     only for the moment, so nothing is submitted (and no "no permission" message shown). -->
+	<form
+		method="POST"
+		action="?/saveSettings"
+		use:enhance={() =>
+			({ update }) =>
+				update({ reset: false })}
+		onchange={(e) => {
+			if (data.user?.isAdmin) e.currentTarget.requestSubmit();
+		}}
+		class="grid sm:grid-cols-2 gap-4 mt-6"
+	>
+		<input type="hidden" name="id" value={riff.id} />
 		<label class="flex items-center gap-3">
 			<span class="w-14">Tempo</span>
 			<input
 				type="range"
+				name="tempo"
 				class="range range-primary flex-1 min-w-0"
 				min="40"
 				max="240"
@@ -333,6 +346,7 @@
 			<span class="w-14">Swing</span>
 			<input
 				type="range"
+				name="swing"
 				class="range range-primary flex-1 min-w-0"
 				min="50"
 				max="70"
@@ -342,7 +356,7 @@
 				>{swing === 50 ? 'straight' : `${swing}%`}</span
 			>
 		</label>
-	</div>
+	</form>
 	<div class="flex flex-wrap gap-x-6 gap-y-1 mt-4">
 		<label class="flex items-center gap-2 py-2"
 			><input type="checkbox" class="checkbox" bind:checked={right} />
