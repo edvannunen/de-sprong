@@ -1,7 +1,7 @@
 <!--
   Piece detail page — view/edit piece info and its list of sources.
   Default mode is view. Edit button at the bottom switches to edit mode.
-  Sources can be reordered via drag-and-drop at any time.
+  Sources can be reordered via drag-and-drop at any time (not on phones).
 -->
 <script lang="ts">
 	import { enhance } from '$app/forms';
@@ -10,6 +10,7 @@
 	import { KEY_OPTIONS, PALETTE } from '$lib/constants';
 	import { detectLink, irealProSearchUrl, VIDEO_EXTENSIONS, AUDIO_EXTENSIONS } from '$lib/linkDetector';
 	import { dndzone } from 'svelte-dnd-action';
+	import { MediaQuery } from 'svelte/reactivity';
 	import { blockedByGuestGuard } from '$lib/formGuard';
 	import UserMenu from '$lib/components/UserMenu.svelte';
 	import PlayableIcon from '$lib/components/PlayableIcon.svelte';
@@ -47,6 +48,18 @@
 	// Hidden form element used to submit the reorder action after a drag
 	let reorderForm: HTMLFormElement;
 	let reorderIds = $state('');
+
+	// Drag-and-drop is switched off on phones. On a small touch screen the source
+	// cards fill almost the whole width, so every touch lands on a draggable card:
+	// the page can hardly be scrolled, and taps on links inside a card (PDF, Play)
+	// often get swallowed as the start of a drag. iPads and computers keep it.
+	// "A phone" = a touch screen whose shortest side is under 600px — that covers
+	// phones in portrait and landscape, while every iPad is wider than that.
+	// MediaQuery updates by itself when the screen is rotated or resized.
+	const isPhone = new MediaQuery(
+		'(pointer: coarse) and (max-width: 599px), (pointer: coarse) and (max-height: 599px)',
+		false
+	);
 
 	// PALETTE is imported from $lib/constants — single source of truth for both pages.
 	// Each source card rotates through the palette by its position index.
@@ -273,9 +286,9 @@
 		<input type="hidden" name="ids" bind:value={reorderIds} />
 	</form>
 
-	<!-- Drag-and-drop source list -->
+	<!-- Drag-and-drop source list (dragging is off on phones, see isPhone) -->
 	<div
-		use:dndzone={{ items: sources, flipDurationMs: 150 }}
+		use:dndzone={{ items: sources, flipDurationMs: 150, dragDisabled: isPhone.current }}
 		onconsider={handleConsider}
 		onfinalize={handleFinalize}
 		class="flex flex-col gap-4"
