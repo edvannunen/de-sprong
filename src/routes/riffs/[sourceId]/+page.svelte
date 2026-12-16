@@ -92,12 +92,18 @@
 		return () => player?.destroy();
 	});
 
-	// Opening another riff: stop, and go back to that riff's own key and speed.
+	// Opening another riff: stop, and use that riff's own speed. The key stays the same, so
+	// several riffs can be practised in one key (Bb stays Bb; a minor riff is then in Bbm).
+	// Only the first riff after opening the page starts in the key it was written in.
+	let firstRiff = true;
 	$effect(() => {
 		void riffId;
 		untrack(() => {
+			// shownKey, not key: while playing all 12 keys, stay in the one being heard.
+			// Read before stop(), which forgets it.
+			key = firstRiff ? rootIndex(riff.key) : shownKey;
+			firstRiff = false;
 			stop();
-			key = rootIndex(riff.key);
 			tempo = riff.tempo;
 			swing = riff.swing;
 			part = null;
