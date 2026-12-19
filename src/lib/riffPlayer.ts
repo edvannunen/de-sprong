@@ -25,7 +25,12 @@ export type PlayOptions = {
 };
 
 // How far ahead notes are handed to the audio system, and how often we check (seconds / ms).
-const LOOKAHEAD = 0.2;
+// If the page is busy for longer than LOOKAHEAD, notes come too late and the sound stutters, so
+// it needs some margin for slower devices. The price: a new tempo, or switching a hand on or
+// off, is heard this much later.
+const LOOKAHEAD = 0.5;
+// Used just before the sheet music is redrawn in another key, which takes longer.
+const LOOKAHEAD_REDRAW = 2;
 const CHECK_EVERY = 40;
 
 // Samples exist for every third semitone; notes in between are pitch-shifted slightly.
@@ -72,7 +77,9 @@ export class RiffPlayer {
 			// Lets sound through on iOS even when the device is in silent mode (where supported).
 			const nav = navigator as Navigator & { audioSession?: { type: string } };
 			if (nav.audioSession) nav.audioSession.type = 'playback';
-			this.ctx = new AudioContext();
+			// 'playback': larger audio buffers, which are less likely to run dry (heard as crackles
+			// or gaps) on a busy device than the default, which is meant for live instruments.
+			this.ctx = new AudioContext({ latencyHint: 'playback' });
 		}
 		const ctx = this.ctx;
 		// Not awaited before loading: both can happen at the same time.
@@ -153,6 +160,16 @@ export class RiffPlayer {
 		const visuals: VisualEvent[] = [];
 		const sounding = new Set<RiffNote>();
 
+		// The notes per beat, so that only a few have to be looked at each time instead of all of
+		// them (a long solo has over 1600).
+		const notesByBeat = new Map<number, RiffNote[]>();
+		for (const note of o.music.notes) {
+			const beat = Math.floor(note.start + 1e-6);
+			const sameBeat = notesByBeat.get(beat);
+			if (sameBeat) sameBeat.push(note);
+			else notesByBeat.set(beat, [note]);
+		}
+
 		let semitones = firstPass;
 		let ended = false;
 
@@ -171,10 +188,20 @@ export class RiffPlayer {
 		let anchorTime = ctx.currentTime + 0.1;
 		let doneUntil = anchorBeat; // everything before this beat has been scheduled
 		const timeOf = (beat: number) => anchorTime + ((beat - anchorBeat) * 60) / tempo;
-		const showPass = (s: number, at: number) => visuals.push({ at, run: () => o.onPass(s) });
+		let shownSemitones = semitones;
+		const showPass = (s: number, at: number) =>
+			visuals.push({
+				at,
+				run: () => {
+					// Another key: the page redraws the sheet music, so prepare extra sound first.
+					if (s !== shownSemitones) tick(LOOKAHEAD_REDRAW);
+					shownSemitones = s;
+					o.onPass(s);
+				}
+			});
 		showPass(semitones, anchorTime);
 
-		const tick = () => {
+		const tick = (lookahead = LOOKAHEAD) => {
 			const s = o.getSettings();
 			if (s.tempo !== tempo) {
 				// Re-anchor at the point already scheduled, so nothing is skipped or doubled.
@@ -184,13 +211,14 @@ export class RiffPlayer {
 			}
 
 			while (!ended) {
-				const horizon = anchorBeat + ((ctx.currentTime + LOOKAHEAD - anchorTime) * tempo) / 60;
+				const horizon = anchorBeat + ((ctx.currentTime + lookahead - anchorTime) * tempo) / 60;
 				const until = Math.min(horizon, passEnd);
 				if (until > doneUntil) {
 					this.scheduleRange(
 						ctx,
 						output,
 						o,
+						notesByBeat,
 						s,
 						semitones,
 						doneUntil,
@@ -246,7 +274,7 @@ export class RiffPlayer {
 		};
 
 		tick();
-		this.timer = setInterval(tick, CHECK_EVERY);
+		this.timer = setInterval(() => tick(), CHECK_EVERY);
 		this.frame = requestAnimationFrame(draw);
 	}
 
@@ -255,6 +283,7 @@ export class RiffPlayer {
 		ctx: AudioContext,
 		output: GainNode,
 		o: PlayOptions,
+		notesByBeat: Map<number, RiffNote[]>,
 		s: RiffSettings,
 		semitones: number,
 		from: number,
@@ -264,7 +293,13 @@ export class RiffPlayer {
 		sounding: Set<RiffNote>,
 		countingIn: boolean
 	): void {
-		for (const note of o.music.notes) {
+		// Swing only moves a note within its own beat, so other beats can be skipped. One extra
+		// beat at the start is for rounding differences.
+		const nearby: RiffNote[] = [];
+		for (let beat = Math.floor(from) - 1; beat <= Math.floor(until); beat++)
+			nearby.push(...(notesByBeat.get(beat) ?? []));
+
+		for (const note of nearby) {
 			const start = swingBeat(note.start, s.swing);
 			if (start < from || start >= until) continue;
 			const at = timeOf(start);

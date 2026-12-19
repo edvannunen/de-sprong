@@ -80,9 +80,12 @@
 	let player: RiffPlayer | null = null;
 	// abcjs needs the browser, so it's only loaded once the page is running there.
 	let abcjs = $state.raw<typeof import('abcjs') | null>(null);
-	let drawnTune: TuneObject | null = null;
 	let drawnBars = $state.raw<BarPosition[]>([]); // where each bar is, to make it tappable
-	let drawnChars: number[] = []; // where each note is in the drawn (transposed) ABC text
+	// Per written note: the SVG elements it's drawn with. Looked up once per drawing, because
+	// searching a long piece for every note that sounds is too slow for an iPad.
+	let noteElements: SVGElement[][] = [];
+	let lit = new Set<SVGElement>(); // the elements marked as sounding now
+	let currentLine: Element | null = null; // the line of music being played
 
 	onMount(() => {
 		player = new RiffPlayer(`${base}/sounds/piano`);
@@ -116,8 +119,7 @@
 	$effect(() => {
 		if (!abcjs) return;
 		const abc = transposeAbc(riff.abc, riff.key, shownKey);
-		drawnChars = readScore(abc).chars;
-		drawnTune = abcjs.renderAbc(scoreEl, abc, {
+		const tune = abcjs.renderAbc(scoreEl, abc, {
 			responsive: 'resize',
 			staffwidth: narrow ? 340 : 680,
 			// Spread over several lines, so the notes stay large enough to read while playing.
@@ -127,31 +129,55 @@
 				preferredMeasuresPerLine: narrow ? 2 : 3
 			},
 			add_classes: true, // needed for the styling at the bottom of this file
+			// Every line its own drawing. Marking a note then only redraws that line, instead of
+			// one huge picture of the whole piece.
+			oneSvgPerLine: true,
 			selectTypes: false, // no selecting of notes: tapping is for choosing a bar
 			paddingtop: 10,
 			paddingbottom: 15,
 			paddingleft: 5,
 			paddingright: 5
 		})[0];
-		drawnBars = findBars(scoreEl, drawnTune, score.pickup > 0);
+		drawnBars = findBars(scoreEl, tune, score.pickup > 0);
+		noteElements = findNoteElements(tune, readScore(abc).chars);
+		lit = new Set();
+		currentLine = null;
 	});
 
-	// Marks the notes being heard, and scrolls along if they're out of view.
-	function highlight(playing: RiffNote[]) {
-		scoreEl?.querySelectorAll('.playing').forEach((el) => el.classList.remove('playing'));
-		for (const { written } of playing) {
-			if (written < 0) continue; // accompaniment isn't on paper
-			// abselem holds the drawn SVG elements of a note; it isn't in abcjs' type definitions.
-			const el = drawnTune?.getElementFromChar(drawnChars[written]) as {
-				abselem?: { elemset?: SVGElement[] };
-			} | null;
-			el?.abselem?.elemset?.forEach((svg) => svg.classList.add('playing'));
-		}
+	// `chars`: where each written note is in the ABC text.
+	function findNoteElements(tune: TuneObject, chars: number[]): SVGElement[][] {
+		// abselem holds the drawn SVG elements; it isn't in abcjs' type definitions.
+		type Drawn = { startChar?: number; abselem?: { elemset?: SVGElement[] } };
+		const byChar = new Map<number, SVGElement[]>();
+		for (const line of tune.lines)
+			for (const staff of line.staff ?? [])
+				for (const voice of staff.voices ?? [])
+					for (const el of voice as unknown as Drawn[])
+						if (el.startChar !== undefined) byChar.set(el.startChar, el.abselem?.elemset ?? []);
+		return chars.map((char) => byChar.get(char) ?? []);
+	}
 
-		const first = scoreEl?.querySelector('.playing')?.getBoundingClientRect();
-		// 120: room for the sticky play buttons at the top, and some space at the bottom.
-		if (first && (first.top < 120 || first.bottom > window.innerHeight - 120)) {
-			window.scrollBy({ top: first.top - 200, behavior: 'smooth' });
+	// Marks the notes being heard, and scrolls along if they're out of view. Runs for every note,
+	// so it only touches what changed: work done here can make the sound stutter.
+	function highlight(playing: RiffNote[]) {
+		// written is -1 for accompaniment, which isn't on paper.
+		const now = new Set(playing.flatMap(({ written }) => noteElements[written] ?? []));
+		// The colour is set directly and not with a class: after every class change the browser
+		// rechecks DaisyUI's :has() rules against the whole page, thousands of notes included.
+		for (const el of lit) if (!now.has(el)) el.style.color = '';
+		for (const el of now) if (!lit.has(el)) el.style.color = '#d97706';
+		lit = now;
+
+		// Only when a new line of music starts: measuring positions is slow, and scrolling again
+		// for each note would interrupt the scroll that is still going on.
+		const [first] = now;
+		const line = first?.closest('svg') ?? null;
+		if (!line || line === currentLine) return;
+		currentLine = line;
+		const { top, bottom } = line.getBoundingClientRect();
+		// 100: room for the sticky play buttons at the top.
+		if (top < 100 || bottom > window.innerHeight - 20) {
+			window.scrollBy({ top: top - 110, behavior: 'smooth' });
 		}
 	}
 
@@ -208,6 +234,7 @@
 		allKeys = false;
 		soundingKey = null;
 		highlight([]);
+		currentLine = null; // so that the next start scrolls to the music again
 	}
 
 	// Changes a setting that needs a fresh start, and carries on playing if it was.
@@ -382,7 +409,7 @@
 	<!-- Sheet music: filled in by abcjs, with an invisible button on top of each bar -->
 	<div class="score bg-white text-black rounded-lg border border-base-300 shadow-sm p-1 min-h-40">
 		<div class="relative">
-			<div bind:this={scoreEl}></div>
+			<div bind:this={scoreEl} class="sheet"></div>
 			{#each drawnBars as b, i (i)}
 				<button
 					type="button"
@@ -499,6 +526,10 @@
 </main>
 
 <style>
+	/* Each line of music: tells the browser that changes inside it can't affect the rest. */
+	.sheet > :global(div) {
+		contain: content;
+	}
 	/* abcjs draws staff lines less than a pixel thick, so without this some disappear. */
 	.score :global(svg .abcjs-staff path) {
 		stroke: #555;
@@ -514,11 +545,5 @@
 		.bar:not(.chosen):hover {
 			background: rgb(217 119 6 / 0.08);
 		}
-	}
-	/* The notes being heard. :global because abcjs creates these elements, not Svelte. */
-	.score :global(svg .playing),
-	.score :global(svg .playing path) {
-		fill: #d97706;
-		stroke: #d97706;
 	}
 </style>

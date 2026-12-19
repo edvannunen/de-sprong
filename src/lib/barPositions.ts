@@ -20,16 +20,17 @@ export function findBars(
 	tune: TuneObject,
 	hasPickup: boolean
 ): BarPosition[] {
-	const svg = container.querySelector('svg');
-	if (!svg) return [];
-	const page = svg.getBoundingClientRect();
+	// Each line of music is its own SVG (see oneSvgPerLine in the player), so positions are
+	// measured within the container that holds all of them.
+	const page = container.getBoundingClientRect();
+	if (page.width === 0 || page.height === 0) return [];
 
 	const positions: BarPosition[] = [];
 	let bar = hasPickup ? 0 : 1;
 	const musicLines = tune.lines.filter((line) => line.staff);
 	musicLines.forEach((line, i) => {
 		// The staffs of this line: one, or two for piano music. A bar covers both.
-		const staffs = [...svg.querySelectorAll(`.abcjs-staff.abcjs-l${i}`)].map((el) =>
+		const staffs = [...container.querySelectorAll(`.abcjs-staff.abcjs-l${i}`)].map((el) =>
 			el.getBoundingClientRect()
 		);
 		if (staffs.length === 0) return;
