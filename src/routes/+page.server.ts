@@ -9,6 +9,7 @@ import { category, piece, riff, source } from '$lib/server/schema';
 import { fail, redirect } from '@sveltejs/kit';
 import { base } from '$app/paths';
 import { asc, eq } from 'drizzle-orm';
+import { detectLink } from '$lib/linkDetector';
 import { requireDeleteAccess, requireSaveAccess } from '$lib/server/permissions';
 import type { Actions, PageServerLoad } from './$types';
 
@@ -28,6 +29,17 @@ export const load: PageServerLoad = async () => {
 			.map((row) => row.pieceId)
 	);
 
+	// Pieces with at least one VLC video get a video icon. detectLink decides what counts as
+	// one, so the icon always matches what the detail page shows (YouTube doesn't count).
+	const withVideo = new Set(
+		db
+			.select({ pieceId: source.pieceId, link: source.link })
+			.from(source)
+			.all()
+			.filter((row) => detectLink(row.link).type === 'video')
+			.map((row) => row.pieceId)
+	);
+
 	return {
 		categories: categories.map((cat) => ({
 			...cat,
@@ -39,7 +51,7 @@ export const load: PageServerLoad = async () => {
 					if (a.topPriority !== b.topPriority) return a.topPriority ? -1 : 1;
 					return a.name.localeCompare(b.name);
 				})
-				.map((p) => ({ ...p, hasRiffs: playable.has(p.id) }))
+				.map((p) => ({ ...p, hasRiffs: playable.has(p.id), hasVideo: withVideo.has(p.id) }))
 		}))
 	};
 };

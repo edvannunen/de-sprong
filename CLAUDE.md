@@ -100,6 +100,12 @@ Deleting a source also deletes its file from `uploads/`. Deleting a piece cascad
     switching players doesn't avoid this either). Quick Look's own controls are the intended,
     non-duplicating way to watch the video from this link. For VLC-specific features
     (loop, slow-motion, speed control), open VLC manually and browse to the clip yourself.
+  - **All videos fail with "Het bestand bestaat niet"?** The Shortcut has lost its link to the
+    VLC folder, even though the action still says "VLC" (happened Dec 2026, cause unknown).
+    Fix: edit the Shortcut, tap the blue *VLC* in `Haal bestand op uit VLC met pad`, and choose
+    *Op mijn iPad* → *VLC* again. Test from a link in the app, not with ▶ in Opdrachten (that
+    sends no filename). `Open Audio` is built the same way, so the same fix should work there
+    with its own folder. If only one video fails, check that file's name and location instead.
 - Bare filename ending in `.mp3`/`.m4a`/`.wav`/`.aac` (no `http://`) → link that runs an iOS
   Shortcut named exactly `Open Audio`
   (`shortcuts://run-shortcut?name=...&input=text&text=<filename>`). Same idea as the video case
